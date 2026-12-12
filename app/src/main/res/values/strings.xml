@@ -6,10 +6,12 @@
 
 <resources>
     <!-- Basic Strings -->
-    <string name="app_name" translatable="false">Book\'s Story</string>
+    <string name="app_name" translatable="false">Encyclopedia</string>
     <string name="default_string">Default</string>
 
     <!-- Screens -->
+    <string name="cloud_screen">Cloud</string>
+    <string name="cloud_content_desc">Cloud library</string>
     <string name="library_screen">Library</string>
     <string name="history_screen">History</string>
     <string name="browse_screen">Browse</string>

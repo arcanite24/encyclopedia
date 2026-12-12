@@ -18,11 +18,11 @@ android {
 
     // Default configuration
     defaultConfig {
-        applicationId = "ua.acclorite.book_story"
+        applicationId = "io.github.arcanite24.encyclopedia"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.8.0"
+        versionCode = 1
+        versionName = "0.1.0"
 
         vectorDrawables {
             useSupportLibrary = true

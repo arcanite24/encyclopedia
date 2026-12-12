@@ -34,6 +34,21 @@ class FileHandlerImpl @Inject constructor(
      * Fixes issues with getting files from URI.
      */
     override fun getFileFromBook(book: Book): Result<CachedFile> = runCatching {
+        val directFile = File(book.filePath)
+        if (directFile.isFile) {
+            return@runCatching CachedFileCompat.fromUri(
+                application,
+                android.net.Uri.fromFile(directFile),
+                CachedFileCompat.build(
+                    name = directFile.name,
+                    path = directFile.absolutePath,
+                    size = directFile.length(),
+                    lastModified = directFile.lastModified(),
+                    isDirectory = false
+                )
+            )
+        }
+
         application.contentResolver.persistedUriPermissions.forEach { storage ->
             val storageFile = CachedFileCompat.fromUri(
                 application,

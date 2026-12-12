@@ -1,0 +1,77 @@
+package ua.acclorite.book_story.encyclopedia
+
+import androidx.compose.runtime.Immutable
+
+@Immutable
+data class CloudFormat(
+    val format: String,
+    val size: Long,
+    val version: String,
+    val url: String
+)
+
+@Immutable
+data class CloudBook(
+    val id: String,
+    val calibreId: Int,
+    val title: String,
+    val sortTitle: String,
+    val authors: List<String>,
+    val seriesName: String?,
+    val seriesIndex: Double?,
+    val tags: List<String>,
+    val language: String?,
+    val publisher: String?,
+    val publishedAt: String?,
+    val addedAt: String?,
+    val updatedAt: String?,
+    val description: String?,
+    val coverUrl: String?,
+    val formats: List<CloudFormat>
+) {
+    val authorLine: String
+        get() = if (authors.isEmpty()) "Unknown author" else authors.joinToString(", ")
+
+    val seriesLine: String?
+        get() = seriesName?.let { name ->
+            val idx = seriesIndex ?: 1.0
+            val formatted = if (idx == idx.toLong().toDouble()) idx.toLong().toString() else idx.toString()
+            "$name #$formatted"
+        }
+
+    fun preferredFormat(): CloudFormat? {
+        val priority = listOf("epub", "kepub", "pdf", "fb2", "txt")
+        for (fmt in priority) {
+            formats.firstOrNull { it.format.equals(fmt, ignoreCase = true) }?.let { return it }
+        }
+        return null
+    }
+}
+
+enum class CloudFilter(val label: String) {
+    ALL("All"),
+    DOWNLOADED("Downloaded"),
+    CLOUD("Cloud")
+}
+
+enum class CloudSort(val label: String) {
+    RECENT("Recent"),
+    TITLE("Title"),
+    AUTHOR("Author"),
+    SERIES("Series")
+}
+
+data class CloudCatalogState(
+    val books: List<CloudBook> = emptyList(),
+    val downloadedIds: Set<String> = emptySet(),
+    val downloadProgress: Map<String, Float> = emptyMap(),
+    val lastSyncedAt: Long = 0L,
+    val serverUrl: String = DEFAULT_SERVER_URL,
+    val hasToken: Boolean = false,
+    val isRefreshing: Boolean = false,
+    val error: String? = null
+) {
+    companion object {
+        const val DEFAULT_SERVER_URL = "https://multivac.club"
+    }
+}

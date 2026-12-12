@@ -11,6 +11,7 @@ package ua.acclorite.book_story.presentation.main
 import android.annotation.SuppressLint
 import android.database.CursorWindow
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -24,6 +25,9 @@ import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.collections.immutable.persistentListOf
 import ua.acclorite.book_story.R
 import ua.acclorite.book_story.data.settings.SettingsManager
+import ua.acclorite.book_story.encyclopedia.CloudModel
+import ua.acclorite.book_story.encyclopedia.CloudScreen
+import ua.acclorite.book_story.encyclopedia.VolumeKeyBus
 import ua.acclorite.book_story.presentation.browse.BrowseModel
 import ua.acclorite.book_story.presentation.browse.BrowseScreen
 import ua.acclorite.book_story.presentation.history.HistoryModel
@@ -77,6 +81,7 @@ class MainActivity : AppCompatActivity() {
 
         setContent {
             // Initializing Screen Models
+            val cloudModel = hiltViewModel<CloudModel>()
             val libraryModel = hiltViewModel<LibraryModel>()
             val historyModel = hiltViewModel<HistoryModel>()
             val browseModel = hiltViewModel<BrowseModel>()
@@ -87,6 +92,13 @@ class MainActivity : AppCompatActivity() {
 
             ProvideSettings(settings) {
                 val tabs = persistentListOf(
+                    NavigatorItem(
+                        screen = CloudScreen,
+                        title = R.string.cloud_screen,
+                        tooltip = R.string.cloud_content_desc,
+                        selectedIcon = R.drawable.browse_screen_filled,
+                        unselectedIcon = R.drawable.browse_screen_outlined
+                    ),
                     NavigatorItem(
                         screen = LibraryScreen,
                         title = R.string.library_screen,
@@ -120,8 +132,7 @@ class MainActivity : AppCompatActivity() {
                         themeContrast = settings.themeContrast.value
                     ) {
                         Navigator(
-                            initialScreen = if (settings.showStartScreen.value) StartScreen
-                            else LibraryScreen,
+                            initialScreen = CloudScreen,
                             transitionSpec = { lastEvent ->
                                 when (lastEvent) {
                                     StackEvent.DEFAULT -> {
@@ -137,14 +148,14 @@ class MainActivity : AppCompatActivity() {
                             },
                             contentKey = {
                                 when (it) {
-                                    LibraryScreen, HistoryScreen, BrowseScreen -> "tabs"
+                                    CloudScreen, LibraryScreen, HistoryScreen, BrowseScreen -> "tabs"
                                     else -> it
                                 }
                             },
                             backHandlerEnabled = { it != StartScreen }
                         ) { screen ->
                             when (screen) {
-                                LibraryScreen, HistoryScreen, BrowseScreen -> {
+                                CloudScreen, LibraryScreen, HistoryScreen, BrowseScreen -> {
                                     NavigatorTabs(
                                         currentTab = screen,
                                         transitionSpec = {
@@ -177,6 +188,26 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VolumeKeyBus.isActive()) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        VolumeKeyBus.emit(VolumeKeyBus.Direction.PREVIOUS)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        VolumeKeyBus.emit(VolumeKeyBus.Direction.NEXT)
+                    }
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {

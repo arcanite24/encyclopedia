@@ -27,6 +27,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
@@ -62,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import ua.acclorite.book_story.R
+import ua.acclorite.book_story.encyclopedia.VolumeKeyBus
 import ua.acclorite.book_story.domain.model.book.Book
 import ua.acclorite.book_story.domain.model.book.Node
 import ua.acclorite.book_story.domain.model.book.NodeContent
@@ -225,6 +227,25 @@ fun ReaderLayoutPaged(
                 val trailingPages = if (reachedLast) 0 else 1
                 val pagerState = rememberPagerState {
                     if (pages.isEmpty()) 0 else pages.size + leadingPages + trailingPages
+                }
+
+                DisposableEffect(book.uuid) {
+                    VolumeKeyBus.registerConsumer()
+                    onDispose { VolumeKeyBus.unregisterConsumer() }
+                }
+
+                LaunchedEffect(pagerState) {
+                    VolumeKeyBus.events.collect { dir ->
+                        val count = pagerState.pageCount
+                        if (count <= 0) return@collect
+                        val targetPage = when (dir) {
+                            VolumeKeyBus.Direction.PREVIOUS -> (pagerState.currentPage - 1).coerceAtLeast(0)
+                            VolumeKeyBus.Direction.NEXT -> (pagerState.currentPage + 1).coerceAtMost(count - 1)
+                        }
+                        if (targetPage != pagerState.currentPage) {
+                            pagerState.scrollToPage(targetPage)
+                        }
+                    }
                 }
 
                 val contentAlpha by animateFloatAsState(

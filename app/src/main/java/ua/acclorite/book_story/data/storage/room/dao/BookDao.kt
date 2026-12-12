@@ -32,6 +32,9 @@ interface BookDao {
     @Query("SELECT * FROM bookentity WHERE id=:id")
     suspend fun findBookById(id: Int): BookEntity?
 
+    @Query("SELECT * FROM bookentity WHERE uuid=:uuid")
+    suspend fun findBooksByUuid(uuid: String): List<BookEntity>
+
     @Delete
     suspend fun deleteBook(book: BookEntity): Int
 
