@@ -117,6 +117,17 @@ data class PdfReaderScreen(
             }
         }
 
+        var turnsSinceRefresh by remember(filePath) { mutableIntStateOf(0) }
+        LaunchedEffect(currentPage) {
+            if (pageCount > 0) {
+                turnsSinceRefresh += 1
+                if (turnsSinceRefresh >= BigmeEinkController.DEFAULT_PDF_FULL_REFRESH_PAGES) {
+                    turnsSinceRefresh = 0
+                    BigmeEinkController.forceGlobalRefresh(context)
+                }
+            }
+        }
+
         LaunchedEffect(currentPage, pageCount) {
             if (pageCount > 0) {
                 prefs.edit()
@@ -326,7 +337,25 @@ data class PdfReaderScreen(
                                         contentColor = if (contrastBoost) Color.White else Color.Black
                                     )
                                 ) {
-                                    Text(if (contrastBoost) "Darken Text: ON" else "Darken Text: OFF")
+                                    Text(if (contrastBoost) "Darken: ON" else "Darken: OFF")
+                                }
+                                OutlinedButton(
+                                    onClick = { BigmeEinkController.forceGlobalRefresh(context) },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color.Black
+                                    )
+                                ) {
+                                    Text("Flash")
+                                }
+                                OutlinedButton(
+                                    onClick = { BigmeEinkController.openEinkCenter(context) },
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color.Black
+                                    )
+                                ) {
+                                    Text("E-Ink")
                                 }
                             }
                         }

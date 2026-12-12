@@ -234,6 +234,7 @@ fun ReaderLayoutPaged(
                     onDispose { VolumeKeyBus.unregisterConsumer() }
                 }
 
+                var turnsSinceRefresh by remember(book.uuid) { mutableIntStateOf(0) }
                 LaunchedEffect(pagerState) {
                     VolumeKeyBus.events.collect { dir ->
                         val count = pagerState.pageCount
@@ -244,6 +245,11 @@ fun ReaderLayoutPaged(
                         }
                         if (targetPage != pagerState.currentPage) {
                             pagerState.scrollToPage(targetPage)
+                            turnsSinceRefresh += 1
+                            if (turnsSinceRefresh >= ua.acclorite.book_story.encyclopedia.BigmeEinkController.DEFAULT_EPUB_FULL_REFRESH_PAGES) {
+                                turnsSinceRefresh = 0
+                                ua.acclorite.book_story.encyclopedia.BigmeEinkController.forceGlobalRefresh(activity)
+                            }
                         }
                     }
                 }

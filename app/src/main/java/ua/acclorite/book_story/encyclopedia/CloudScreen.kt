@@ -536,8 +536,17 @@ object CloudScreen : Screen, Parcelable {
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showSettings = false }) {
-                        Text("Cancel", color = Color.Black)
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            showSettings = false
+                            BigmeEinkController.openEinkCenter(ctx)
+                        }) {
+                            Text("E-Ink Center", color = Color.Black)
+                        }
+                        TextButton(onClick = { showSettings = false }) {
+                            Text("Cancel", color = Color.Black)
+                        }
                     }
                 }
             )
