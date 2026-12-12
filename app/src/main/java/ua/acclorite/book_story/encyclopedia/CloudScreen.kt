@@ -28,7 +28,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Close
@@ -94,6 +97,15 @@ object CloudScreen : Screen, Parcelable {
         var showSettings by remember { mutableStateOf(false) }
         var detailBook by remember { mutableStateOf<CloudBook?>(null) }
         var pageIndex by remember { mutableIntStateOf(0) }
+        var importBanner by remember { mutableStateOf<String?>(null) }
+
+        val importPicker = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                model.importFile(uri) { msg -> importBanner = msg }
+            }
+        }
 
         val filteredBooks = remember(state.books, state.downloadedIds, filter, sort, query) {
             val q = query.trim().lowercase()
@@ -192,6 +204,9 @@ object CloudScreen : Screen, Parcelable {
                     Text(text = subtitle, color = Color(0xFF444444), fontSize = 12.sp)
                 }
 
+                IconButton(onClick = { importPicker.launch(arrayOf("*/*")) }) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = "Import book", tint = Color.Black)
+                }
                 IconButton(onClick = { showSearch = !showSearch; if (!showSearch) query = "" }) {
                     Icon(
                         imageVector = if (showSearch) Icons.Default.Close else Icons.Default.Search,
@@ -265,6 +280,21 @@ object CloudScreen : Screen, Parcelable {
             }
 
             HorizontalDivider(color = Color.Black, thickness = 1.dp)
+
+            importBanner?.let { msg ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFEEEEEE))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = msg, color = Color.Black, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { importBanner = null }) {
+                        Text("OK", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
 
             state.error?.let { err ->
                 Row(

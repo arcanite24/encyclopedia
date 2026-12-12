@@ -106,6 +106,20 @@ data class ReaderScreen(val bookId: Int) : Screen, Parcelable {
             }
         }
 
+        LaunchedEffect(state.value.book.uuid, state.value.book.progress.currentOffset) {
+            val b = state.value.book
+            if (b.uuid.isNotBlank() && b.title.isNotBlank()) {
+                ua.acclorite.book_story.encyclopedia.NowReadingSync.publish(
+                    context = activity,
+                    bookId = b.uuid,
+                    title = b.title,
+                    author = b.author.asString(activity),
+                    format = "epub",
+                    percent = b.progress.getPercentage()
+                )
+            }
+        }
+
         val backgroundColor = remember(settingsState.value.selectedColorPreset.backgroundColor) {
             androidx.compose.runtime.mutableStateOf(settingsState.value.selectedColorPreset.backgroundColor)
         }

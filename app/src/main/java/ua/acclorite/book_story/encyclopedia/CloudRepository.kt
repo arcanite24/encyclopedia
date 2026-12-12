@@ -317,6 +317,68 @@ class CloudRepository @Inject constructor(
         }
     }
 
+    suspend fun importLocalUri(uri: Uri): Result<Pair<String, File?>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cr = application.contentResolver
+            var displayName = "imported_book.epub"
+            cr.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) displayName = c.getString(idx) ?: displayName
+                }
+            }
+            val ext = displayName.substringAfterLast('.', "").lowercase()
+            val allowed = setOf("epub", "pdf", "azw3", "mobi", "fb2", "txt", "cbz", "cbr")
+            require(ext in allowed) { "Unsupported book format: .$ext" }
+
+            val bytes = cr.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Could not read selected file")
+            require(bytes.isNotEmpty()) { "Selected file is empty" }
+
+            // 1. Upload to Multivac ingest if token is configured
+            val token = getToken()
+            if (token.isNotEmpty()) {
+                val boundary = "----EncyclopediaBoundary${System.currentTimeMillis()}"
+                val url = URL("${getServerUrl()}/api/v1/books/import")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                }
+                try {
+                    conn.outputStream.use { out ->
+                        val header = buildString {
+                            append("--$boundary\r\n")
+                            append("Content-Disposition: form-data; name=\"file\"; filename=\"$displayName\"\r\n")
+                            append("Content-Type: application/octet-stream\r\n\r\n")
+                        }
+                        out.write(header.toByteArray(Charsets.UTF_8))
+                        out.write(bytes)
+                        out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+                    }
+                    val code = conn.responseCode
+                    if (code !in 200..299) {
+                        val errBody = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                        error("Upload to Multivac failed (HTTP $code): $errBody")
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+
+            // 2. Also keep a local copy if directly readable (EPUB / PDF) so you can open immediately
+            val localFile = if (ext == "epub" || ext == "pdf") {
+                val safeId = "local-${System.currentTimeMillis()}"
+                File(booksDir, "$safeId.$ext").apply { writeBytes(bytes) }
+            } else null
+
+            displayName to localFile
+        }
+    }
+
     fun getPdfProgress(key: String): Pair<Int, Int> {
         val page = pdfProgressPrefs.getInt("page_$key", 0)
         val total = pdfProgressPrefs.getInt("total_$key", 0)

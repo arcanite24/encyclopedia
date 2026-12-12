@@ -134,6 +134,16 @@ data class PdfReaderScreen(
                     .putInt("page_$progressKey", currentPage)
                     .putInt("total_$progressKey", pageCount)
                     .apply()
+                NowReadingSync.publish(
+                    context = context,
+                    bookId = progressKey,
+                    title = title,
+                    author = "",
+                    format = "pdf",
+                    percent = (currentPage + 1).toFloat() / pageCount.toFloat(),
+                    page = currentPage + 1,
+                    totalPages = pageCount
+                )
             }
         }
 

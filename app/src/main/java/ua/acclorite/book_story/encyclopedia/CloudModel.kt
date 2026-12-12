@@ -147,6 +147,20 @@ class CloudModel @Inject constructor(
         }
     }
 
+    fun importFile(uri: android.net.Uri, onStatus: (String) -> Unit) {
+        viewModelScope.launch {
+            _state.update { it.copy(isRefreshing = true, error = null) }
+            onStatus("Importing book to Multivac...")
+            val res = repository.importLocalUri(uri)
+            res.onSuccess { (name, _) ->
+                onStatus("Imported $name to Multivac ingest queue")
+                _state.update { it.copy(isRefreshing = false, downloadedIds = repository.getDownloadedBookIds()) }
+            }.onFailure { err ->
+                _state.update { it.copy(isRefreshing = false, error = err.message ?: "Import failed") }
+            }
+        }
+    }
+
     private suspend fun openLocalFile(
         book: CloudBook,
         file: File,
