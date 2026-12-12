@@ -23,8 +23,17 @@ class ColorPresetRepositoryImpl @Inject constructor(
 
     override suspend fun getColorPresets(): Result<List<ColorPreset>> = runCatching {
         withContext(Dispatchers.IO) {
-            appDatabase.colorPresetDao.getColorPresets().map {
-                colorPresetMapper.toColorPreset(it)
+            appDatabase.colorPresetDao.getColorPresets().map { entity ->
+                // Upgrade Book's Story's washed-out grey default preset to crisp e-ink B&W
+                val upgraded = if (entity.fontColor == 0xFF44464F && entity.backgroundColor == 0xFFFAF8FF) {
+                    entity.copy(
+                        backgroundColor = 0xFFFFFFFF,
+                        fontColor = 0xFF000000
+                    ).also { appDatabase.colorPresetDao.updateColorPreset(it) }
+                } else {
+                    entity
+                }
+                colorPresetMapper.toColorPreset(upgraded)
             }
         }
     }

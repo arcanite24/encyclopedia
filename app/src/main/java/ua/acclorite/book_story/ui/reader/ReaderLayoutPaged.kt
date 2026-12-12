@@ -254,13 +254,9 @@ fun ReaderLayoutPaged(
                     }
                 }
 
-                val contentAlpha by animateFloatAsState(
-                    targetValue = if (!windowReady || reflowing || scrollTarget != null ||
-                        pages.getOrNull(pagerState.currentPage - leadingPages) == null
-                    ) 0f else 1f,
-                    animationSpec = tween(durationMillis = 150),
-                    label = "paged_reader_fade"
-                )
+                val contentAlpha = if (!windowReady || reflowing || scrollTarget != null ||
+                    pages.getOrNull(pagerState.currentPage - leadingPages) == null
+                ) 0f else 1f
 
                 LaunchedEffect(config, readerNodes, nodes, windowReady, paginating, reachedLast, scrollTarget, fontFamilyResolver, layoutDirection) {
                     if (width <= 0 || height <= 0 || nodes.isEmpty()) return@LaunchedEffect

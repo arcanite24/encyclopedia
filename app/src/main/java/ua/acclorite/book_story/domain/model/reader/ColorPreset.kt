@@ -20,9 +20,9 @@ data class ColorPreset(
     companion object {
         val default = ColorPreset(
             id = -1,
-            name = "",
-            backgroundColor = Color(0xFFFAF8FF), // Blue Light Surface (hardcoded)
-            fontColor = Color(0xFF44464F), // Blue Light OnSurfaceVariant (hardcoded)
+            name = "E-Ink Crisp",
+            backgroundColor = Color(0xFFFFFFFF), // Pure white paper for e-ink
+            fontColor = Color(0xFF000000), // Pure jet-black ink for e-ink
             isSelected = false
         )
     }

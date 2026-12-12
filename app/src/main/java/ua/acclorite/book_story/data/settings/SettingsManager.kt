@@ -92,7 +92,7 @@ class SettingsManager @Inject constructor(
         serialize = { it.name }, deserialize = { Theme.valueOf(it) }
     )
     val darkTheme = setting<DarkTheme, String>(
-        key = stringPreferencesKey("dark_theme"), default = DarkTheme.FOLLOW_SYSTEM,
+        key = stringPreferencesKey("dark_theme"), default = DarkTheme.OFF,
         serialize = { it.name }, deserialize = { DarkTheme.valueOf(it) }
     )
     val pureDark = setting<PureDark, String>(
@@ -126,13 +126,14 @@ class SettingsManager @Inject constructor(
         serialize = { it.name }, deserialize = { ReaderPagedDirection.valueOf(it) }
     )
     val fontFamily = setting<FontWithName, String>(
-        key = stringPreferencesKey("font"), default = ReaderData.fonts[0],
+        key = stringPreferencesKey("font"),
+        default = ReaderData.fonts.find { it.id == "noto_serif" } ?: ReaderData.fonts[0],
         serialize = { it.id }, deserialize = { id ->
             ReaderData.fonts.find { it.id == id } ?: ReaderData.fonts[0]
         }
     )
     val fontThickness = setting<Int, String>(
-        key = stringPreferencesKey("font_thickness"), default = 400,
+        key = stringPreferencesKey("font_thickness"), default = 500,
         serialize = { it.toString() },
         deserialize = { it.toIntOrNull() ?: ReaderFontThickness.valueOf(it).thickness.weight }
     )
@@ -143,10 +144,10 @@ class SettingsManager @Inject constructor(
         key = booleanPreferencesKey("font_style"), default = false
     )
     val fontSize = setting<Int, Int>(
-        key = intPreferencesKey("font_size"), default = 16
+        key = intPreferencesKey("font_size"), default = 18
     )
     val lineHeight = setting<Int, Int>(
-        key = intPreferencesKey("line_height"), default = 4
+        key = intPreferencesKey("line_height"), default = 6
     )
     val paragraphHeight = setting<Int, Int>(
         key = intPreferencesKey("paragraph_height"), default = 8
@@ -155,7 +156,7 @@ class SettingsManager @Inject constructor(
         key = intPreferencesKey("paragraph_indentation_int"), default = 0
     )
     val sidePadding = setting<Int, Int>(
-        key = intPreferencesKey("side_padding"), default = 6
+        key = intPreferencesKey("side_padding"), default = 8
     )
     val verticalPadding = setting<Int, Int>(
         key = intPreferencesKey("vertical_padding"), default = 0

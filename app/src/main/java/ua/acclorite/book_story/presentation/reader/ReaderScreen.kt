@@ -106,12 +106,12 @@ data class ReaderScreen(val bookId: Int) : Screen, Parcelable {
             }
         }
 
-        val backgroundColor = animateColorAsState(
-            targetValue = settingsState.value.selectedColorPreset.backgroundColor
-        )
-        val fontColor = animateColorAsState(
-            targetValue = settingsState.value.selectedColorPreset.fontColor
-        )
+        val backgroundColor = remember(settingsState.value.selectedColorPreset.backgroundColor) {
+            androidx.compose.runtime.mutableStateOf(settingsState.value.selectedColorPreset.backgroundColor)
+        }
+        val fontColor = remember(settingsState.value.selectedColorPreset.fontColor) {
+            androidx.compose.runtime.mutableStateOf(settingsState.value.selectedColorPreset.fontColor)
+        }
         val lineHeight = remember(
             settings.fontSize.value,
             settings.lineHeight.value
