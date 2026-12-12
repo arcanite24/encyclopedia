@@ -43,7 +43,9 @@ class CachedFile(
         getFileQueryParams()
     }
     val path: String by lazy { builder?.path ?: getFilePath() }
-    val rawFile: File? by lazy { storeInCache() }
+    val rawFile: File? by lazy {
+        if (uri.scheme == "file") uri.path?.let { File(it) } else storeInCache()
+    }
 
     val name: String get() = builder?.name ?: queryParams.name
 
@@ -54,6 +56,9 @@ class CachedFile(
     val isDirectory: Boolean get() = builder?.isDirectory ?: queryParams.isDirectory
 
     fun canAccess(): Boolean {
+        if (uri.scheme == "file") {
+            return uri.path?.let { File(it).let { f -> f.exists() && f.canRead() } } == true
+        }
         return try {
             context.contentResolver.query(uri, null, null, null, null)?.let {
                 it.close()
@@ -66,6 +71,14 @@ class CachedFile(
     }
 
     fun openInputStream(): InputStream? {
+        if (uri.scheme == "file") {
+            return try {
+                uri.path?.let { File(it).inputStream() }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                null
+            }
+        }
         return try {
             context.contentResolver.openInputStream(uri)
                 ?: throw Exception("Failed to open InputStream for URI: $uri")
