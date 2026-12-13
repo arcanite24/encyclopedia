@@ -89,12 +89,14 @@ object CloudScreen : Screen, Parcelable {
         val navigator = LocalNavigator.current
         val state by model.state.collectAsStateWithLifecycle()
         val covers by model.coverFiles.collectAsStateWithLifecycle()
+        val externalState by model.externalState.collectAsStateWithLifecycle()
 
         var filter by remember { mutableStateOf(CloudFilter.ALL) }
         var sort by remember { mutableStateOf(CloudSort.RECENT) }
         var query by remember { mutableStateOf("") }
         var showSearch by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
+        var showAcquire by remember { mutableStateOf(false) }
         var detailBook by remember { mutableStateOf<CloudBook?>(null) }
         var pageIndex by remember { mutableIntStateOf(0) }
         var importBanner by remember { mutableStateOf<String?>(null) }
@@ -204,8 +206,11 @@ object CloudScreen : Screen, Parcelable {
                     Text(text = subtitle, color = Color(0xFF444444), fontSize = 12.sp)
                 }
 
-                IconButton(onClick = { importPicker.launch(arrayOf("*/*")) }) {
-                    Icon(imageVector = Icons.Default.Add, contentDescription = "Import book", tint = Color.Black)
+                IconButton(onClick = {
+                    showAcquire = true
+                    model.refreshExternalJobs()
+                }) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = "Acquire or import book", tint = Color.Black)
                 }
                 IconButton(onClick = { showSearch = !showSearch; if (!showSearch) query = "" }) {
                     Icon(
@@ -581,6 +586,282 @@ object CloudScreen : Screen, Parcelable {
                 }
             )
         }
+
+        // External Sources Acquire + Local Upload dialog
+        if (showAcquire) {
+            var extQuery by remember { mutableStateOf(externalState.query) }
+            var showQueueTab by remember { mutableStateOf(false) }
+
+            AlertDialog(
+                onDismissRequest = { showAcquire = false },
+                containerColor = Color.White,
+                title = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Acquire Books", color = Color.Black, fontWeight = FontWeight.Bold)
+                        OutlinedButton(
+                            onClick = {
+                                showAcquire = false
+                                importPicker.launch(arrayOf("*/*"))
+                            },
+                            border = BorderStroke(1.dp, Color.Black),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("Upload file", color = Color.Black, fontSize = 12.sp)
+                        }
+                    }
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Tab switcher: Search Sources / Queue
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                onClick = { showQueueTab = false },
+                                color = if (!showQueueTab) Color.Black else Color.White,
+                                border = BorderStroke(1.dp, Color.Black),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = "Search",
+                                    color = if (!showQueueTab) Color.White else Color.Black,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    showQueueTab = true
+                                    model.refreshExternalJobs()
+                                },
+                                color = if (showQueueTab) Color.Black else Color.White,
+                                border = BorderStroke(1.dp, Color.Black),
+                                shape = RoundedCornerShape(4.dp)
+                            ) {
+                                Text(
+                                    text = "Queue (${externalState.jobs.size})",
+                                    color = if (showQueueTab) Color.White else Color.Black,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+
+                        externalState.statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                color = Color.Black,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color(0xFFEEEEEE))
+                                    .padding(6.dp)
+                            )
+                        }
+                        externalState.error?.let { err ->
+                            Text(
+                                text = err,
+                                color = Color.Black,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, Color.Black)
+                                    .padding(6.dp)
+                            )
+                        }
+
+                        if (!showQueueTab) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = extQuery,
+                                    onValueChange = { extQuery = it },
+                                    placeholder = { Text("Title or author (Epublibre, MAM)") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(
+                                    onClick = { model.searchExternal(extQuery) },
+                                    enabled = !externalState.isSearching && extQuery.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.Black,
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                                ) {
+                                    Text(if (externalState.isSearching) "..." else "Go")
+                                }
+                            }
+
+                            if (externalState.failures.isNotEmpty()) {
+                                Text(
+                                    text = externalState.failures.joinToString(" | "),
+                                    color = Color(0xFF444444),
+                                    fontSize = 11.sp
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (externalState.isSearching) {
+                                    Text("Searching external sources...", color = Color.Black, fontSize = 13.sp)
+                                } else if (externalState.results.isEmpty()) {
+                                    Text(
+                                        text = if (externalState.query.isBlank()) {
+                                            "Search Epublibre and MAM to acquire books directly into Multivac."
+                                        } else {
+                                            "No results found for \"${externalState.query}\"."
+                                        },
+                                        color = Color(0xFF444444),
+                                        fontSize = 13.sp
+                                    )
+                                } else {
+                                    externalState.results.forEach { item ->
+                                        val isBusy = externalState.acquiringKeys.contains(item.key)
+                                        val isDone = externalState.acquiredKeys.contains(item.key)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(1.dp, Color.Black, RoundedCornerShape(4.dp))
+                                                .padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = item.title,
+                                                color = Color.Black,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = item.authorLine,
+                                                color = Color(0xFF333333),
+                                                fontSize = 12.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                val meta = listOfNotNull(
+                                                    item.sourceId.uppercase(),
+                                                    item.language?.uppercase(),
+                                                    item.formats.take(3).joinToString("/").takeIf { it.isNotBlank() }?.uppercase(),
+                                                    item.publicationYear?.toString()
+                                                ).joinToString(" · ")
+                                                Text(
+                                                    text = meta,
+                                                    color = Color(0xFF555555),
+                                                    fontSize = 11.sp,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Button(
+                                                    onClick = { model.acquireExternal(item) },
+                                                    enabled = !isBusy && !isDone && item.available,
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = Color.Black,
+                                                        contentColor = Color.White
+                                                    ),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = when {
+                                                            isDone -> "Queued"
+                                                            isBusy -> "..."
+                                                            else -> "Acquire"
+                                                        },
+                                                        fontSize = 12.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Queue tab
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (externalState.isLoadingJobs && externalState.jobs.isEmpty()) {
+                                    Text("Loading acquisition queue...", color = Color.Black, fontSize = 13.sp)
+                                } else if (externalState.jobs.isEmpty()) {
+                                    Text("No recent acquisitions.", color = Color(0xFF444444), fontSize = 13.sp)
+                                } else {
+                                    externalState.jobs.forEach { job ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .border(1.dp, Color(0xFFCCCCCC), RoundedCornerShape(4.dp))
+                                                .padding(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = job.title,
+                                                color = Color.Black,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${job.sourceId.uppercase()} · ${job.status.uppercase()}",
+                                                color = Color(0xFF444444),
+                                                fontSize = 11.sp
+                                            )
+                                            job.error?.let { err ->
+                                                Text(text = err, color = Color.Black, fontSize = 11.sp)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (showQueueTab) {
+                            OutlinedButton(
+                                onClick = {
+                                    model.refreshExternalJobs()
+                                    model.refresh()
+                                },
+                                border = BorderStroke(1.dp, Color.Black)
+                            ) {
+                                Text("Refresh", color = Color.Black)
+                            }
+                        }
+                        TextButton(onClick = { showAcquire = false }) {
+                            Text("Close", color = Color.Black)
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -595,7 +876,7 @@ private fun CoverImageView(coverFile: File?, title: String) {
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = title,
-            contentScale = ContentScale.Crop,
+            contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize()
         )
     } else {

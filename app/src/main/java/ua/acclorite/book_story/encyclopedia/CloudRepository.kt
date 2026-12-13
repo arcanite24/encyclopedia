@@ -392,6 +392,177 @@ class CloudRepository @Inject constructor(
             .apply()
     }
 
+    suspend fun searchExternalSources(query: String): Result<Pair<List<ExternalBookResult>, List<String>>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val token = getToken()
+                require(token.isNotEmpty()) { "Missing Multivac API token" }
+                val clean = query.trim()
+                require(clean.isNotEmpty()) { "Enter a title or author to search" }
+
+                val url = URL("${getServerUrl()}/api/v1/books/external/search")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 45_000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val payload = JSONObject().apply {
+                        put("query", clean)
+                        put("page", 1)
+                        put("page_size", 20)
+                    }.toString()
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+
+                    val code = conn.responseCode
+                    val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (code !in 200..299) {
+                        val errMsg = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                            ?.takeIf { it.isNotBlank() } ?: "Search failed (HTTP $code)"
+                        error(errMsg)
+                    }
+
+                    val root = JSONObject(body)
+                    val results = ArrayList<ExternalBookResult>()
+                    val sourcesArr = root.optJSONArray("sources") ?: JSONArray()
+                    for (i in 0 until sourcesArr.length()) {
+                        val srcObj = sourcesArr.getJSONObject(i)
+                        val srcId = srcObj.optString("source_id", "")
+                        val itemsArr = srcObj.optJSONArray("results") ?: JSONArray()
+                        for (j in 0 until itemsArr.length()) {
+                            val item = itemsArr.getJSONObject(j)
+                            val authorsArr = item.optJSONArray("authors") ?: JSONArray()
+                            val authors = List(authorsArr.length()) { idx -> authorsArr.optString(idx) }
+                                .filter { it.isNotBlank() }
+                            val formatsArr = item.optJSONArray("formats") ?: JSONArray()
+                            val formats = List(formatsArr.length()) { idx -> formatsArr.optString(idx) }
+                                .filter { it.isNotBlank() }
+                            val year = if (!item.isNull("publication_year")) {
+                                item.optInt("publication_year", 0).takeIf { it > 0 }
+                            } else null
+                            results.add(
+                                ExternalBookResult(
+                                    sourceId = item.optString("source_id", srcId),
+                                    sourceItemId = item.optString("source_item_id", ""),
+                                    title = item.optString("title", "Untitled"),
+                                    authors = authors,
+                                    language = item.optString("language").takeIf { it.isNotBlank() && it != "null" },
+                                    publicationYear = year,
+                                    formats = formats,
+                                    available = item.optBoolean("available", true)
+                                )
+                            )
+                        }
+                    }
+
+                    val failures = ArrayList<String>()
+                    val failArr = root.optJSONArray("failures") ?: JSONArray()
+                    for (i in 0 until failArr.length()) {
+                        val f = failArr.getJSONObject(i)
+                        val sid = f.optString("source_id", "source")
+                        val msg = f.optString("message", "unavailable")
+                        failures.add("$sid: $msg")
+                    }
+
+                    results to failures
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+
+    suspend fun acquireExternalBook(sourceId: String, sourceItemId: String): Result<ExternalAcquisitionJob> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val token = getToken()
+                require(token.isNotEmpty()) { "Missing Multivac API token" }
+
+                val url = URL("${getServerUrl()}/api/v1/books/external/acquire")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                    doOutput = true
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val payload = JSONObject().apply {
+                        put("source_id", sourceId)
+                        put("source_item_id", sourceItemId)
+                    }.toString()
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+
+                    val code = conn.responseCode
+                    val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (code !in 200..299) {
+                        val errMsg = runCatching { JSONObject(body).optString("error") }.getOrNull()
+                            ?.takeIf { it.isNotBlank() } ?: "Acquire failed (HTTP $code)"
+                        error(errMsg)
+                    }
+
+                    val root = JSONObject(body)
+                    val jobObj = root.optJSONObject("job") ?: root
+                    parseExternalJob(jobObj)
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+
+    suspend fun listExternalJobs(): Result<List<ExternalAcquisitionJob>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val token = getToken()
+                require(token.isNotEmpty()) { "Missing Multivac API token" }
+
+                val url = URL("${getServerUrl()}/api/v1/books/external/jobs")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
+                    setRequestProperty("Authorization", "Bearer $token")
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    val code = conn.responseCode
+                    val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                        ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (code !in 200..299) {
+                        error("Failed to load jobs (HTTP $code)")
+                    }
+                    val root = JSONObject(body)
+                    val arr = root.optJSONArray("jobs") ?: JSONArray()
+                    List(arr.length()) { idx -> parseExternalJob(arr.getJSONObject(idx)) }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+        }
+
+    private fun parseExternalJob(obj: JSONObject): ExternalAcquisitionJob {
+        val authorsArr = obj.optJSONArray("authors") ?: JSONArray()
+        val authors = List(authorsArr.length()) { idx -> authorsArr.optString(idx) }.filter { it.isNotBlank() }
+        val err = obj.optString("error_message").takeIf { it.isNotBlank() && it != "null" }
+            ?: obj.optString("error").takeIf { it.isNotBlank() && it != "null" }
+        return ExternalAcquisitionJob(
+            id = obj.optString("id", ""),
+            sourceId = obj.optString("source_id", ""),
+            sourceItemId = obj.optString("source_item_id", ""),
+            title = obj.optString("title", "Book"),
+            authors = authors,
+            status = obj.optString("status", "queued"),
+            error = err
+        )
+    }
+
     private fun parseCatalog(jsonStr: String): List<CloudBook> {
         val root = JSONObject(jsonStr)
         val arr = root.optJSONArray("books") ?: JSONArray()

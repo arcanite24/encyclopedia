@@ -75,3 +75,42 @@ data class CloudCatalogState(
         const val DEFAULT_SERVER_URL = "https://multivac.club"
     }
 }
+
+@Immutable
+data class ExternalBookResult(
+    val sourceId: String,
+    val sourceItemId: String,
+    val title: String,
+    val authors: List<String>,
+    val language: String?,
+    val publicationYear: Int?,
+    val formats: List<String>,
+    val available: Boolean
+) {
+    val key: String get() = "$sourceId:$sourceItemId"
+    val authorLine: String get() = if (authors.isEmpty()) "Unknown author" else authors.joinToString(", ")
+}
+
+@Immutable
+data class ExternalAcquisitionJob(
+    val id: String,
+    val sourceId: String,
+    val sourceItemId: String,
+    val title: String,
+    val authors: List<String>,
+    val status: String,
+    val error: String?
+)
+
+data class ExternalSearchState(
+    val query: String = "",
+    val results: List<ExternalBookResult> = emptyList(),
+    val failures: List<String> = emptyList(),
+    val jobs: List<ExternalAcquisitionJob> = emptyList(),
+    val isSearching: Boolean = false,
+    val isLoadingJobs: Boolean = false,
+    val acquiringKeys: Set<String> = emptySet(),
+    val acquiredKeys: Set<String> = emptySet(),
+    val statusMessage: String? = null,
+    val error: String? = null
+)

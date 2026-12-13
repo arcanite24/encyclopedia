@@ -27,6 +27,9 @@ class CloudModel @Inject constructor(
     private val _coverFiles = MutableStateFlow<Map<String, File>>(emptyMap())
     val coverFiles = _coverFiles.asStateFlow()
 
+    private val _externalState = MutableStateFlow(ExternalSearchState())
+    val externalState = _externalState.asStateFlow()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             repository.checkAutoProvisioning()
@@ -157,6 +160,86 @@ class CloudModel @Inject constructor(
                 _state.update { it.copy(isRefreshing = false, downloadedIds = repository.getDownloadedBookIds()) }
             }.onFailure { err ->
                 _state.update { it.copy(isRefreshing = false, error = err.message ?: "Import failed") }
+            }
+        }
+    }
+
+    fun searchExternal(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            _externalState.update {
+                it.copy(
+                    query = clean,
+                    isSearching = true,
+                    error = null,
+                    statusMessage = null
+                )
+            }
+            val res = repository.searchExternalSources(clean)
+            res.onSuccess { (results, failures) ->
+                _externalState.update {
+                    it.copy(
+                        results = results,
+                        failures = failures,
+                        isSearching = false,
+                        error = null
+                    )
+                }
+            }.onFailure { err ->
+                _externalState.update {
+                    it.copy(
+                        isSearching = false,
+                        error = err.message ?: "External search failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun acquireExternal(item: ExternalBookResult) {
+        viewModelScope.launch {
+            _externalState.update {
+                it.copy(
+                    acquiringKeys = it.acquiringKeys + item.key,
+                    error = null,
+                    statusMessage = null
+                )
+            }
+            val res = repository.acquireExternalBook(item.sourceId, item.sourceItemId)
+            res.onSuccess { job ->
+                _externalState.update {
+                    it.copy(
+                        acquiringKeys = it.acquiringKeys - item.key,
+                        acquiredKeys = it.acquiredKeys + item.key,
+                        statusMessage = "Queued ${job.title} (${job.status})"
+                    )
+                }
+                refreshExternalJobs()
+            }.onFailure { err ->
+                _externalState.update {
+                    it.copy(
+                        acquiringKeys = it.acquiringKeys - item.key,
+                        error = err.message ?: "Acquire failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshExternalJobs() {
+        viewModelScope.launch {
+            _externalState.update { it.copy(isLoadingJobs = true) }
+            val res = repository.listExternalJobs()
+            res.onSuccess { jobs ->
+                _externalState.update { it.copy(jobs = jobs, isLoadingJobs = false) }
+            }.onFailure { err ->
+                _externalState.update {
+                    it.copy(
+                        isLoadingJobs = false,
+                        error = err.message ?: "Failed to load queue"
+                    )
+                }
             }
         }
     }
