@@ -29,6 +29,19 @@ android {
         }
     }
 
+    // Signing configuration
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+            }
+        }
+    }
+
     // Build types configuration
     buildTypes {
         getByName("debug") {
@@ -40,6 +53,12 @@ android {
             isShrinkResources = false
 
             proguardFiles("proguard-rules.pro")
+            val keystorePath = System.getenv("KEYSTORE_PATH")
+            signingConfig = if (!keystorePath.isNullOrBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
 
         create("release-debug") {

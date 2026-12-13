@@ -113,7 +113,9 @@ fun ReaderScaffold(
     scrollConsumed: (ReaderEvent.OnScrollConsumed) -> Unit,
     navigateToBookInfo: (ReaderEvent.OnNavigateToBookInfo) -> Unit,
     navigateBack: (ReaderEvent.OnNavigateBack) -> Unit,
-    loadNodesBefore: suspend (NodeId, Int) -> List<Node>
+    loadNodesBefore: suspend (NodeId, Int) -> List<Node>,
+    onSaveHighlight: ((String) -> Unit)? = null,
+    onAddNote: (() -> Unit)? = null
 ) {
     Scaffold(
         Modifier
@@ -143,7 +145,8 @@ fun ReaderScaffold(
                     showSettingsBottomSheet = showSettingsBottomSheet,
                     showChaptersDrawer = showChaptersDrawer,
                     navigateBack = navigateBack,
-                    navigateToBookInfo = navigateToBookInfo
+                    navigateToBookInfo = navigateToBookInfo,
+                    onAddNote = onAddNote
                 )
             }
         },
@@ -213,7 +216,8 @@ fun ReaderScaffold(
                     updateProgress = updateProgress,
                     paginateForward = paginateForward,
                     paginateBackward = paginateBackward,
-                    scrollConsumed = scrollConsumed
+                    scrollConsumed = scrollConsumed,
+                    onSaveHighlight = onSaveHighlight
                 )
 
                 ReaderHorizontalLimiter(
@@ -275,7 +279,8 @@ fun ReaderScaffold(
                     paginateForward = paginateForward,
                     paginateBackward = paginateBackward,
                     scrollConsumed = scrollConsumed,
-                    loadNodesBefore = loadNodesBefore
+                    loadNodesBefore = loadNodesBefore,
+                    onSaveHighlight = onSaveHighlight
                 )
             }
         }

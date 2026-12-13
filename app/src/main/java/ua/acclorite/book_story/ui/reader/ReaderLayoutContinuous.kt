@@ -123,7 +123,8 @@ fun ReaderLayoutContinuous(
     updateProgress: (ReaderEvent.OnUpdateProgress) -> Unit,
     paginateForward: (ReaderEvent.OnPaginateForward) -> Unit,
     paginateBackward: (ReaderEvent.OnPaginateBackward) -> Unit,
-    scrollConsumed: (ReaderEvent.OnScrollConsumed) -> Unit
+    scrollConsumed: (ReaderEvent.OnScrollConsumed) -> Unit,
+    onSaveHighlight: ((String) -> Unit)? = null
 ) {
     val activity = LocalActivity.current
     val density = LocalDensity.current
@@ -324,7 +325,8 @@ fun ReaderLayoutContinuous(
                     textToDefine = textToDefine
                 )
             )
-        }
+        },
+        onHighlightRequested = onSaveHighlight
     ) { toolbarHidden ->
         Column(
             Modifier

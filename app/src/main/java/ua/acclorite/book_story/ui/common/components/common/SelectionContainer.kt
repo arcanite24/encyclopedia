@@ -37,6 +37,7 @@ private const val MENU_ITEM_SHARE = 1
 private const val MENU_ITEM_WEB = 2
 private const val MENU_ITEM_TRANSLATE = 3
 private const val MENU_ITEM_DICTIONARY = 4
+private const val MENU_ITEM_HIGHLIGHT = 5
 
 /**
  * Text ActionMode callback.
@@ -49,7 +50,8 @@ private class TextActionModeCallback(
     var onShareRequested: (() -> Unit)? = null,
     var onWebSearchRequested: (() -> Unit)? = null,
     var onTranslateRequested: (() -> Unit)? = null,
-    var onDictionaryRequested: (() -> Unit)? = null
+    var onDictionaryRequested: (() -> Unit)? = null,
+    var onHighlightRequested: (() -> Unit)? = null
 ) : ActionMode.Callback {
     override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
         requireNotNull(menu)
@@ -60,23 +62,28 @@ private class TextActionModeCallback(
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         }
 
+        onHighlightRequested?.let {
+            menu.add(0, MENU_ITEM_HIGHLIGHT, 1, "Highlight")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        }
+
         onShareRequested?.let {
-            menu.add(0, MENU_ITEM_SHARE, 1, context.getString(R.string.share))
+            menu.add(0, MENU_ITEM_SHARE, 2, context.getString(R.string.share))
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         }
 
         onWebSearchRequested?.let {
-            menu.add(0, MENU_ITEM_WEB, 2, context.getString(R.string.web_search))
+            menu.add(0, MENU_ITEM_WEB, 3, context.getString(R.string.web_search))
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         }
 
         onTranslateRequested?.let {
-            menu.add(0, MENU_ITEM_TRANSLATE, 3, context.getString(R.string.translate))
+            menu.add(0, MENU_ITEM_TRANSLATE, 4, context.getString(R.string.translate))
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         }
 
         onDictionaryRequested?.let {
-            menu.add(0, MENU_ITEM_DICTIONARY, 4, context.getString(R.string.dictionary))
+            menu.add(0, MENU_ITEM_DICTIONARY, 5, context.getString(R.string.dictionary))
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
         }
 
@@ -90,6 +97,7 @@ private class TextActionModeCallback(
     override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
         when (item!!.itemId) {
             MENU_ITEM_COPY -> onCopyRequested?.invoke()
+            MENU_ITEM_HIGHLIGHT -> onHighlightRequested?.invoke()
             MENU_ITEM_SHARE -> onShareRequested?.invoke()
             MENU_ITEM_WEB -> onWebSearchRequested?.invoke()
             MENU_ITEM_TRANSLATE -> onTranslateRequested?.invoke()
@@ -147,7 +155,8 @@ private class SelectionToolbar(
     private val onShareRequest: ((String) -> Unit)?,
     private val onWebSearchRequest: ((String) -> Unit)?,
     private val onTranslateRequest: ((String) -> Unit)?,
-    private val onDictionaryRequest: ((String) -> Unit)?
+    private val onDictionaryRequest: ((String) -> Unit)?,
+    private val onHighlightRequest: ((String) -> Unit)? = null
 ) : TextToolbar {
     private var actionMode: ActionMode? = null
     private val callback = TextActionModeCallback(context = context)
@@ -229,6 +238,23 @@ private class SelectionToolbar(
                 clipboardManager.setPrimaryClip(ClipData.newPlainText(null, " "))
             }
         }
+        callback.onHighlightRequested = if (onHighlightRequest != null) {
+            {
+                val previousClipboard = clipboardManager.primaryClip
+                onCopyRequested?.invoke()
+                val currentClipboard = clipboardManager.text
+
+                onHighlightRequest.invoke(currentClipboard.toString())
+
+                if (previousClipboard != null) {
+                    clipboardManager.setPrimaryClip(
+                        previousClipboard
+                    )
+                } else {
+                    clipboardManager.setPrimaryClip(ClipData.newPlainText(null, " "))
+                }
+            }
+        } else null
 
         if (actionMode == null) {
             status = TextToolbarStatus.Shown
@@ -263,6 +289,7 @@ fun SelectionContainer(
     onWebSearchRequested: ((String) -> Unit),
     onTranslateRequested: ((String) -> Unit),
     onDictionaryRequested: ((String) -> Unit),
+    onHighlightRequested: ((String) -> Unit)? = null,
     content: @Composable (toolbarHidden: Boolean) -> Unit
 ) {
     val view = LocalView.current
@@ -287,7 +314,8 @@ fun SelectionContainer(
             },
             onDictionaryRequest = {
                 onDictionaryRequested(it)
-            }
+            },
+            onHighlightRequest = onHighlightRequested
         )
     }
     val isToolbarHidden = remember(selectionToolbar.status) {

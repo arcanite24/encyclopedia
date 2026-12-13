@@ -113,7 +113,9 @@ fun ReaderContent(
     scrollConsumed: (ReaderEvent.OnScrollConsumed) -> Unit,
     navigateToBookInfo: (ReaderEvent.OnNavigateToBookInfo) -> Unit,
     navigateBack: (ReaderEvent.OnNavigateBack) -> Unit,
-    loadNodesBefore: suspend (NodeId, Int) -> List<Node>
+    loadNodesBefore: suspend (NodeId, Int) -> List<Node>,
+    onSaveHighlight: ((String) -> Unit)? = null,
+    onAddNote: (() -> Unit)? = null
 ) {
     ReaderBottomSheet(
         bottomSheet = bottomSheet,
@@ -213,7 +215,9 @@ fun ReaderContent(
                 scrollConsumed = scrollConsumed,
                 navigateBack = navigateBack,
                 navigateToBookInfo = navigateToBookInfo,
-                loadNodesBefore = loadNodesBefore
+                loadNodesBefore = loadNodesBefore,
+                onSaveHighlight = onSaveHighlight,
+                onAddNote = onAddNote
             )
         }
     }

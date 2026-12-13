@@ -135,7 +135,8 @@ fun ReaderLayoutPaged(
     paginateForward: (ReaderEvent.OnPaginateForward) -> Unit,
     paginateBackward: (ReaderEvent.OnPaginateBackward) -> Unit,
     scrollConsumed: (ReaderEvent.OnScrollConsumed) -> Unit,
-    loadNodesBefore: suspend (NodeId, Int) -> List<Node>
+    loadNodesBefore: suspend (NodeId, Int) -> List<Node>,
+    onSaveHighlight: ((String) -> Unit)? = null
 ) {
     val activity = LocalActivity.current
     val density = LocalDensity.current
@@ -176,7 +177,8 @@ fun ReaderLayoutPaged(
         onShareRequested = { openShareApp(ReaderEvent.OnOpenShareApp(it)) },
         onWebSearchRequested = { openWebBrowser(ReaderEvent.OnOpenWebBrowser(it)) },
         onTranslateRequested = { openTranslator(ReaderEvent.OnOpenTranslator(it, false)) },
-        onDictionaryRequested = { openDictionary(ReaderEvent.OnOpenDictionary(it)) }
+        onDictionaryRequested = { openDictionary(ReaderEvent.OnOpenDictionary(it)) },
+        onHighlightRequested = onSaveHighlight
     ) { toolbarHidden ->
         Column(
             Modifier

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,7 +56,8 @@ fun ReaderTopBar(
     showSettingsBottomSheet: (ReaderEvent.OnShowSettingsBottomSheet) -> Unit,
     showChaptersDrawer: (ReaderEvent.OnShowChaptersDrawer) -> Unit,
     navigateToBookInfo: (ReaderEvent.OnNavigateToBookInfo) -> Unit,
-    navigateBack: (ReaderEvent.OnNavigateBack) -> Unit
+    navigateBack: (ReaderEvent.OnNavigateBack) -> Unit,
+    onAddNote: (() -> Unit)? = null
 ) {
     val activity = LocalActivity.current
     val animatedChapterProgress = animateFloatAsState(
@@ -129,6 +131,18 @@ fun ReaderTopBar(
                 )
             },
             actions = {
+                if (onAddNote != null) {
+                    androidx.compose.material3.IconButton(
+                        onClick = onAddNote,
+                        enabled = !lockMenu
+                    ) {
+                        androidx.compose.material3.Icon(
+                            imageVector = Icons.Default.EditNote,
+                            contentDescription = "Add note or highlight"
+                        )
+                    }
+                }
+
                 if (!chaptersEmpty) {
                     IconButton(
                         icon = Icons.Rounded.Menu,

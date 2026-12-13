@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,6 +18,8 @@ import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.time.Instant
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
@@ -32,6 +36,9 @@ class CloudRepository @Inject constructor(
     private val pdfProgressPrefs by lazy {
         application.getSharedPreferences("encyclopedia_pdf_progress", Context.MODE_PRIVATE)
     }
+
+    private val syncMutex = Mutex()
+    private val pendingLock = Any()
 
     private val cacheDir: File
         get() = File(application.filesDir, "cloud_cache").apply { mkdirs() }
@@ -392,6 +399,477 @@ class CloudRepository @Inject constructor(
             .apply()
     }
 
+    suspend fun fetchRemoteProgress(): Result<List<RemoteReadingProgress>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = getToken()
+            require(token.isNotEmpty()) { "Missing Multivac API token" }
+
+            val url = URL("${getServerUrl()}/api/v1/reading/progress")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    error("Failed to fetch reading progress (HTTP $code)")
+                }
+                val root = JSONObject(body)
+                val arr = root.optJSONArray("items") ?: JSONArray()
+                List(arr.length()) { idx ->
+                    val obj = arr.getJSONObject(idx)
+                    RemoteReadingProgress(
+                        bookId = obj.optString("bookId", ""),
+                        title = obj.optString("title", ""),
+                        author = obj.optString("author", ""),
+                        format = obj.optString("format", ""),
+                        percent = obj.optDouble("percent", 0.0).toFloat().coerceIn(0f, 1f),
+                        location = obj.optString("location").takeIf { it.isNotBlank() && it != "null" },
+                        page = obj.optInt("page", 0),
+                        totalPages = obj.optInt("totalPages", 0),
+                        device = obj.optString("device").takeIf { it.isNotBlank() && it != "null" },
+                        updatedAt = obj.optString("updatedAt", "")
+                    )
+                }.filter { it.bookId.isNotBlank() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun applyRemoteProgress(items: List<RemoteReadingProgress>) = withContext(Dispatchers.IO) {
+        for (item in items) {
+            val remoteMs = parseIsoToMillis(item.updatedAt)
+            val localKey = "$KEY_PROGRESS_UPDATED_PREFIX${item.bookId}"
+            val localMs = prefs.getLong(localKey, 0L)
+            if (remoteMs <= localMs && !(localMs == 0L && item.percent > 0f)) {
+                continue
+            }
+
+            // Update Room BookEntity if present locally
+            appDatabase.bookDao.findBooksByUuid(item.bookId).firstOrNull()?.let { existing ->
+                val clamped = item.percent.coerceIn(0f, 1f)
+                val parsedLoc = parseNodeLocation(item.location)
+                val updated = if (parsedLoc != null) {
+                    existing.copy(
+                        currentNodeId = parsedLoc.first,
+                        currentNodeIntraOffset = parsedLoc.second,
+                        currentOffset = parsedLoc.third,
+                        progress = clamped
+                    )
+                } else if (existing.totalLength > 0) {
+                    existing.copy(
+                        currentOffset = (clamped * existing.totalLength).roundToInt().coerceIn(0, existing.totalLength),
+                        progress = clamped
+                    )
+                } else {
+                    existing.copy(progress = clamped)
+                }
+                appDatabase.bookDao.updateBook(updated)
+            }
+
+            // Update PDF progress preferences if PDF or page info is present
+            if (item.format.equals("pdf", ignoreCase = true) || item.totalPages > 0) {
+                val total = item.totalPages.coerceAtLeast(0)
+                val pageZeroBased = when {
+                    item.page > 0 -> (item.page - 1).coerceAtLeast(0)
+                    total > 0 -> (item.percent.coerceIn(0f, 1f) * total).roundToInt().coerceIn(0, (total - 1).coerceAtLeast(0))
+                    else -> 0
+                }
+                val finalPage = if (total > 0) pageZeroBased.coerceIn(0, total - 1) else pageZeroBased
+                savePdfProgress(item.bookId, finalPage, total)
+            }
+
+            val stamp = if (remoteMs > 0L) remoteMs else System.currentTimeMillis()
+            prefs.edit().putLong(localKey, stamp).apply()
+        }
+    }
+
+    suspend fun pushReadingProgress(
+        bookId: String,
+        title: String,
+        author: String,
+        format: String,
+        percent: Float,
+        location: String? = null,
+        page: Int = 0,
+        totalPages: Int = 0
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        if (bookId.isBlank()) return@withContext Result.success(Unit)
+        val nowMs = System.currentTimeMillis()
+        val clamped = percent.coerceIn(0f, 1f)
+        prefs.edit().putLong("$KEY_PROGRESS_UPDATED_PREFIX$bookId", nowMs).apply()
+
+        val payload = JSONObject().apply {
+            put("title", title)
+            put("author", author)
+            put("format", format)
+            put("percent", clamped.toDouble())
+            if (!location.isNullOrBlank()) put("location", location)
+            put("page", page)
+            put("totalPages", totalPages)
+            put("device", DEVICE_NAME)
+            put("updatedAt", Instant.ofEpochMilli(nowMs).toString())
+        }
+
+        val sendResult = sendProgressPayload(bookId, payload)
+        if (sendResult.isSuccess) {
+            removePendingProgress(bookId)
+        } else {
+            enqueuePendingProgress(bookId, payload)
+        }
+        sendResult
+    }
+
+    suspend fun pushReadingSession(
+        bookId: String,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        pagesTurned: Int
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val durationSec = ((endedAtMs - startedAtMs) / 1000L).toInt()
+        if (bookId.isBlank() || durationSec < 10) {
+            return@withContext Result.success(Unit)
+        }
+
+        val payload = JSONObject().apply {
+            put("bookId", bookId)
+            put("startedAt", Instant.ofEpochMilli(startedAtMs).toString())
+            put("endedAt", Instant.ofEpochMilli(endedAtMs).toString())
+            put("durationSec", durationSec)
+            put("pagesTurned", pagesTurned.coerceAtLeast(0))
+            put("device", DEVICE_NAME)
+        }
+
+        val sendResult = sendSessionPayload(payload)
+        if (sendResult.isFailure) {
+            enqueuePendingSession(payload)
+        }
+        sendResult
+    }
+
+    suspend fun pushHighlight(
+        bookId: String,
+        text: String,
+        note: String? = null,
+        location: String? = null,
+        chapter: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+        if (bookId.isBlank() || (cleanText.isEmpty() && cleanNote == null)) {
+            return@withContext Result.success(Unit)
+        }
+
+        val payload = JSONObject().apply {
+            put("text", cleanText.ifEmpty { cleanNote ?: "" })
+            if (cleanNote != null) put("note", cleanNote)
+            if (!location.isNullOrBlank()) put("location", location)
+            if (!chapter.isNullOrBlank()) put("chapter", chapter)
+            put("createdAt", Instant.now().toString())
+        }
+
+        val sendResult = sendHighlightPayload(bookId, payload)
+        if (sendResult.isFailure) {
+            enqueuePendingHighlight(bookId, payload)
+        }
+        sendResult
+    }
+
+    suspend fun fetchHighlights(bookId: String): Result<List<ReadingHighlightItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = getToken()
+            require(token.isNotEmpty()) { "Missing Multivac API token" }
+            val encodedId = URLEncoder.encode(bookId, "UTF-8")
+            val url = URL("${getServerUrl()}/api/v1/reading/highlights/$encodedId")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    error("Failed to fetch highlights (HTTP $code)")
+                }
+                val root = JSONObject(body)
+                val arr = root.optJSONArray("highlights") ?: JSONArray()
+                List(arr.length()) { idx ->
+                    val obj = arr.getJSONObject(idx)
+                    ReadingHighlightItem(
+                        id = obj.optString("id", ""),
+                        bookId = obj.optString("bookId", bookId),
+                        text = obj.optString("text", ""),
+                        note = obj.optString("note").takeIf { it.isNotBlank() && it != "null" },
+                        location = obj.optString("location").takeIf { it.isNotBlank() && it != "null" },
+                        chapter = obj.optString("chapter").takeIf { it.isNotBlank() && it != "null" },
+                        createdAt = obj.optString("createdAt").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun fetchQueue(): Result<List<QueuedBookItem>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = getToken()
+            require(token.isNotEmpty()) { "Missing Multivac API token" }
+
+            val url = URL("${getServerUrl()}/api/v1/reading/queue")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10_000
+                readTimeout = 20_000
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                val code = conn.responseCode
+                val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                    ?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code !in 200..299) {
+                    error("Failed to fetch reading queue (HTTP $code)")
+                }
+                val root = JSONObject(body)
+                val arr = root.optJSONArray("items") ?: JSONArray()
+                List(arr.length()) { idx ->
+                    val obj = arr.getJSONObject(idx)
+                    QueuedBookItem(
+                        id = obj.optString("id", ""),
+                        bookId = obj.optString("bookId", ""),
+                        title = obj.optString("title", ""),
+                        author = obj.optString("author", ""),
+                        createdAt = obj.optString("createdAt").takeIf { it.isNotBlank() && it != "null" }
+                    )
+                }.filter { it.id.isNotBlank() && it.bookId.isNotBlank() }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun ackQueueItem(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val token = getToken()
+            require(token.isNotEmpty()) { "Missing Multivac API token" }
+            val encodedId = URLEncoder.encode(id, "UTF-8")
+            val url = URL("${getServerUrl()}/api/v1/reading/queue/$encodedId/ack")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Authorization", "Bearer $token")
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                conn.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    error("Failed to acknowledge queue item (HTTP $code)")
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun flushPendingSync() = withContext(Dispatchers.IO) {
+        if (!hasToken()) return@withContext
+        syncMutex.withLock {
+            // 1. Flush pending reading progress
+            val pendingProgress = synchronized(pendingLock) {
+                runCatching { JSONObject(prefs.getString(KEY_PENDING_PROGRESS, "{}") ?: "{}") }
+                    .getOrDefault(JSONObject())
+            }
+            val progressKeys = pendingProgress.keys().asSequence().toList()
+            for (bookId in progressKeys) {
+                val payload = pendingProgress.optJSONObject(bookId) ?: continue
+                if (sendProgressPayload(bookId, payload).isSuccess) {
+                    removePendingProgress(bookId)
+                }
+            }
+
+            // 2. Flush pending reading sessions
+            val pendingSessions = synchronized(pendingLock) {
+                runCatching { JSONArray(prefs.getString(KEY_PENDING_SESSIONS, "[]") ?: "[]") }
+                    .getOrDefault(JSONArray())
+            }
+            if (pendingSessions.length() > 0) {
+                val remaining = JSONArray()
+                for (i in 0 until pendingSessions.length()) {
+                    val payload = pendingSessions.optJSONObject(i) ?: continue
+                    if (sendSessionPayload(payload).isFailure) {
+                        remaining.put(payload)
+                    }
+                }
+                synchronized(pendingLock) {
+                    prefs.edit().putString(KEY_PENDING_SESSIONS, remaining.toString()).apply()
+                }
+            }
+
+            // 3. Flush pending highlights
+            val pendingHighlights = synchronized(pendingLock) {
+                runCatching { JSONArray(prefs.getString(KEY_PENDING_HIGHLIGHTS, "[]") ?: "[]") }
+                    .getOrDefault(JSONArray())
+            }
+            if (pendingHighlights.length() > 0) {
+                val remaining = JSONArray()
+                for (i in 0 until pendingHighlights.length()) {
+                    val wrapper = pendingHighlights.optJSONObject(i) ?: continue
+                    val bookId = wrapper.optString("bookId", "")
+                    val payload = wrapper.optJSONObject("payload") ?: continue
+                    if (bookId.isBlank() || sendHighlightPayload(bookId, payload).isFailure) {
+                        remaining.put(wrapper)
+                    }
+                }
+                synchronized(pendingLock) {
+                    prefs.edit().putString(KEY_PENDING_HIGHLIGHTS, remaining.toString()).apply()
+                }
+            }
+        }
+    }
+
+    private fun sendProgressPayload(bookId: String, payload: JSONObject): Result<Unit> = runCatching {
+        val token = getToken()
+        require(token.isNotEmpty()) { "Missing Multivac API token" }
+        val encodedId = URLEncoder.encode(bookId, "UTF-8")
+        val conn = (URL("${getServerUrl()}/api/v1/reading/progress/$encodedId").openConnection() as HttpURLConnection).apply {
+            requestMethod = "PUT"
+            connectTimeout = 8_000
+            readTimeout = 12_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("Progress sync failed (HTTP $code)")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun sendSessionPayload(payload: JSONObject): Result<Unit> = runCatching {
+        val token = getToken()
+        require(token.isNotEmpty()) { "Missing Multivac API token" }
+        val conn = (URL("${getServerUrl()}/api/v1/reading/sessions").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 8_000
+            readTimeout = 12_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("Session sync failed (HTTP $code)")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun sendHighlightPayload(bookId: String, payload: JSONObject): Result<Unit> = runCatching {
+        val token = getToken()
+        require(token.isNotEmpty()) { "Missing Multivac API token" }
+        val encodedId = URLEncoder.encode(bookId, "UTF-8")
+        val conn = (URL("${getServerUrl()}/api/v1/reading/highlights/$encodedId").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 8_000
+            readTimeout = 12_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer $token")
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "application/json")
+        }
+        try {
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                error("Highlight sync failed (HTTP $code)")
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun enqueuePendingProgress(bookId: String, payload: JSONObject) {
+        synchronized(pendingLock) {
+            val map = runCatching { JSONObject(prefs.getString(KEY_PENDING_PROGRESS, "{}") ?: "{}") }
+                .getOrDefault(JSONObject())
+            map.put(bookId, payload)
+            prefs.edit().putString(KEY_PENDING_PROGRESS, map.toString()).apply()
+        }
+    }
+
+    private fun removePendingProgress(bookId: String) {
+        synchronized(pendingLock) {
+            val map = runCatching { JSONObject(prefs.getString(KEY_PENDING_PROGRESS, "{}") ?: "{}") }
+                .getOrDefault(JSONObject())
+            if (map.has(bookId)) {
+                map.remove(bookId)
+                prefs.edit().putString(KEY_PENDING_PROGRESS, map.toString()).apply()
+            }
+        }
+    }
+
+    private fun enqueuePendingSession(payload: JSONObject) {
+        synchronized(pendingLock) {
+            val arr = runCatching { JSONArray(prefs.getString(KEY_PENDING_SESSIONS, "[]") ?: "[]") }
+                .getOrDefault(JSONArray())
+            arr.put(payload)
+            prefs.edit().putString(KEY_PENDING_SESSIONS, arr.toString()).apply()
+        }
+    }
+
+    private fun enqueuePendingHighlight(bookId: String, payload: JSONObject) {
+        synchronized(pendingLock) {
+            val arr = runCatching { JSONArray(prefs.getString(KEY_PENDING_HIGHLIGHTS, "[]") ?: "[]") }
+                .getOrDefault(JSONArray())
+            val wrapper = JSONObject().apply {
+                put("bookId", bookId)
+                put("payload", payload)
+            }
+            arr.put(wrapper)
+            prefs.edit().putString(KEY_PENDING_HIGHLIGHTS, arr.toString()).apply()
+        }
+    }
+
+    private fun parseIsoToMillis(iso: String): Long {
+        if (iso.isBlank()) return 0L
+        return runCatching { Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
+    }
+
+    private fun parseNodeLocation(location: String?): Triple<Int, Int, Int>? {
+        if (location.isNullOrBlank() || !location.startsWith("node:")) return null
+        val parts = location.removePrefix("node:").split(":")
+        if (parts.size != 3) return null
+        val nodeId = parts[0].toIntOrNull() ?: return null
+        val intra = parts[1].toIntOrNull() ?: return null
+        val offset = parts[2].toIntOrNull() ?: return null
+        return Triple(nodeId, intra, offset)
+    }
+
     suspend fun searchExternalSources(query: String): Result<Pair<List<ExternalBookResult>, List<String>>> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -663,5 +1141,10 @@ class CloudRepository @Inject constructor(
         private const val KEY_TOKEN = "token"
         private const val KEY_ETAG = "etag"
         private const val KEY_LAST_SYNCED = "last_synced"
+        private const val KEY_PROGRESS_UPDATED_PREFIX = "progress_updated_"
+        private const val KEY_PENDING_PROGRESS = "pending_progress"
+        private const val KEY_PENDING_SESSIONS = "pending_sessions"
+        private const val KEY_PENDING_HIGHLIGHTS = "pending_highlights"
+        const val DEVICE_NAME = "bigme-b7-pro"
     }
 }

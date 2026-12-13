@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.os.Parcelable
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -26,21 +27,28 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +62,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.parcelize.Parcelize
 import ua.acclorite.book_story.presentation.navigator.Screen
@@ -66,13 +78,15 @@ import kotlin.math.roundToInt
 data class PdfReaderScreen(
     val filePath: String,
     val title: String,
-    val progressKey: String
+    val progressKey: String,
+    val author: String = ""
 ) : Screen, Parcelable {
 
     @Composable
     override fun Content() {
         val navigator = LocalNavigator.current
         val context = LocalContext.current
+        val lifecycleOwner = LocalLifecycleOwner.current
         val prefs = remember {
             context.getSharedPreferences("encyclopedia_pdf_progress", android.content.Context.MODE_PRIVATE)
         }
@@ -82,8 +96,17 @@ data class PdfReaderScreen(
         var autoCrop by remember { mutableStateOf(prefs.getBoolean("crop_$progressKey", true)) }
         var contrastBoost by remember { mutableStateOf(prefs.getBoolean("contrast_$progressKey", true)) }
         var showControls by remember { mutableStateOf(false) }
+        var showNoteDialog by remember { mutableStateOf(false) }
         var errorText by remember { mutableStateOf<String?>(null) }
         var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+
+        val sessionStartMs by remember(filePath) { mutableLongStateOf(System.currentTimeMillis()) }
+        var pagesTurned by remember(filePath) { mutableIntStateOf(0) }
+        var lastTrackedPage by remember(filePath) { mutableIntStateOf(-1) }
+
+        val latestPage by rememberUpdatedState(currentPage)
+        val latestPageCount by rememberUpdatedState(pageCount)
+        val latestPagesTurned by rememberUpdatedState(pagesTurned)
 
         val rendererHolder = remember(filePath) {
             runCatching {
@@ -108,6 +131,28 @@ data class PdfReaderScreen(
 
             onDispose {
                 VolumeKeyBus.unregisterConsumer()
+                val total = latestPageCount
+                if (total > 0) {
+                    val page1 = (latestPage + 1).coerceIn(1, total)
+                    NowReadingSync.publish(
+                        context = context,
+                        bookId = progressKey,
+                        title = title,
+                        author = author,
+                        format = "pdf",
+                        percent = page1.toFloat() / total.toFloat(),
+                        location = "page:$page1",
+                        page = page1,
+                        totalPages = total
+                    )
+                }
+                NowReadingSync.recordSession(
+                    context = context,
+                    bookId = progressKey,
+                    startedAtMs = sessionStartMs,
+                    endedAtMs = System.currentTimeMillis(),
+                    pagesTurned = latestPagesTurned
+                )
                 renderedBitmap?.recycle()
                 renderedBitmap = null
                 rendererHolder.onSuccess { (pfd, renderer) ->
@@ -117,9 +162,39 @@ data class PdfReaderScreen(
             }
         }
 
+        DisposableEffect(lifecycleOwner, filePath) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) {
+                    val total = latestPageCount
+                    if (total > 0) {
+                        val page1 = (latestPage + 1).coerceIn(1, total)
+                        NowReadingSync.publish(
+                            context = context,
+                            bookId = progressKey,
+                            title = title,
+                            author = author,
+                            format = "pdf",
+                            percent = page1.toFloat() / total.toFloat(),
+                            location = "page:$page1",
+                            page = page1,
+                            totalPages = total
+                        )
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
+        }
+
         var turnsSinceRefresh by remember(filePath) { mutableIntStateOf(0) }
         LaunchedEffect(currentPage) {
             if (pageCount > 0) {
+                if (lastTrackedPage != -1 && lastTrackedPage != currentPage) {
+                    pagesTurned += 1
+                }
+                lastTrackedPage = currentPage
                 turnsSinceRefresh += 1
                 if (turnsSinceRefresh >= BigmeEinkController.DEFAULT_PDF_FULL_REFRESH_PAGES) {
                     turnsSinceRefresh = 0
@@ -134,14 +209,28 @@ data class PdfReaderScreen(
                     .putInt("page_$progressKey", currentPage)
                     .putInt("total_$progressKey", pageCount)
                     .apply()
+                val page1 = (currentPage + 1).coerceIn(1, pageCount)
+                val pct = page1.toFloat() / pageCount.toFloat()
+                NowReadingSync.broadcast(
+                    context = context,
+                    bookId = progressKey,
+                    title = title,
+                    author = author,
+                    format = "pdf",
+                    percent = pct,
+                    page = page1,
+                    totalPages = pageCount
+                )
+                delay(1500L)
                 NowReadingSync.publish(
                     context = context,
                     bookId = progressKey,
                     title = title,
-                    author = "",
+                    author = author,
                     format = "pdf",
-                    percent = (currentPage + 1).toFloat() / pageCount.toFloat(),
-                    page = currentPage + 1,
+                    percent = pct,
+                    location = "page:$page1",
+                    page = page1,
                     totalPages = pageCount
                 )
             }
@@ -287,6 +376,13 @@ data class PdfReaderScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            IconButton(onClick = { showNoteDialog = true }) {
+                                Icon(
+                                    imageVector = Icons.Default.EditNote,
+                                    contentDescription = "Add note or highlight",
+                                    tint = Color.Black
+                                )
+                            }
                         }
                         HorizontalDivider(color = Color.Black, thickness = 1.dp)
                     }
@@ -370,6 +466,73 @@ data class PdfReaderScreen(
                             }
                         }
                     }
+                }
+
+                if (showNoteDialog) {
+                    var quoteInput by remember { mutableStateOf("") }
+                    var noteInput by remember { mutableStateOf("") }
+                    val page1 = (currentPage + 1).coerceAtLeast(1)
+                    AlertDialog(
+                        onDismissRequest = { showNoteDialog = false },
+                        containerColor = Color.White,
+                        title = {
+                            Text(
+                                text = "Page $page1 Highlight / Note",
+                                color = Color.Black,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = quoteInput,
+                                    onValueChange = { quoteInput = it },
+                                    label = { Text("Highlight text (optional)") },
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = noteInput,
+                                    onValueChange = { noteInput = it },
+                                    label = { Text("Note") },
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val textVal = quoteInput.trim().ifEmpty { noteInput.trim() }
+                                    val noteVal = if (quoteInput.isNotBlank()) noteInput.trim().takeIf { it.isNotEmpty() } else null
+                                    if (textVal.isNotEmpty()) {
+                                        NowReadingSync.saveHighlight(
+                                            context = context,
+                                            bookId = progressKey,
+                                            text = textVal,
+                                            note = noteVal,
+                                            location = "page:$page1",
+                                            chapter = "Page $page1"
+                                        )
+                                        Toast.makeText(context, "Highlight saved", Toast.LENGTH_SHORT).show()
+                                    }
+                                    showNoteDialog = false
+                                },
+                                enabled = quoteInput.isNotBlank() || noteInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color.Black,
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Text("Save")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showNoteDialog = false }) {
+                                Text("Cancel", color = Color.Black)
+                            }
+                        }
+                    )
                 }
             }
         }

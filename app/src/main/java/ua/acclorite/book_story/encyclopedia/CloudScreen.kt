@@ -171,7 +171,8 @@ object CloudScreen : Screen, Parcelable {
                     PdfReaderScreen(
                         filePath = target.filePath,
                         title = target.title,
-                        progressKey = target.progressKey
+                        progressKey = target.progressKey,
+                        author = target.author
                     )
                 )
             }
@@ -285,6 +286,21 @@ object CloudScreen : Screen, Parcelable {
             }
 
             HorizontalDivider(color = Color.Black, thickness = 1.dp)
+
+            state.queueBanner?.let { msg ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFFEEEEEE))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(text = msg, color = Color.Black, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { model.dismissQueueBanner() }) {
+                        Text("OK", color = Color.Black, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
 
             importBanner?.let { msg ->
                 Row(

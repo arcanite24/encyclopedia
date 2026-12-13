@@ -13,7 +13,12 @@ import javax.inject.Inject
 
 sealed interface OpenBookTarget {
     data class Epub(val roomBookId: Int) : OpenBookTarget
-    data class Pdf(val filePath: String, val title: String, val progressKey: String) : OpenBookTarget
+    data class Pdf(
+        val filePath: String,
+        val title: String,
+        val progressKey: String,
+        val author: String = ""
+    ) : OpenBookTarget
 }
 
 @HiltViewModel
@@ -56,6 +61,7 @@ class CloudModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             _state.update { it.copy(isRefreshing = true, error = null) }
+            runCatching { repository.flushPendingSync() }
             val result = repository.refreshCatalog()
             result.onSuccess { books ->
                 _state.update {
@@ -69,6 +75,7 @@ class CloudModel @Inject constructor(
                         error = null
                     )
                 }
+                syncReadingStateAndQueue(books)
             }.onFailure { err ->
                 _state.update {
                     it.copy(
@@ -77,6 +84,79 @@ class CloudModel @Inject constructor(
                     )
                 }
             }
+        }
+    }
+
+    fun dismissQueueBanner() {
+        _state.update { it.copy(queueBanner = null) }
+    }
+
+    private fun syncReadingStateAndQueue(catalog: List<CloudBook>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                repository.fetchRemoteProgress().onSuccess { remoteItems ->
+                    repository.applyRemoteProgress(remoteItems)
+                }
+            }
+            runCatching {
+                repository.fetchQueue().onSuccess { queueItems ->
+                    processQueuedBooks(catalog, queueItems)
+                }
+            }
+        }
+    }
+
+    private suspend fun processQueuedBooks(
+        catalog: List<CloudBook>,
+        queueItems: List<QueuedBookItem>
+    ) {
+        if (queueItems.isEmpty()) return
+        val catalogById = catalog.associateBy { it.id }
+        val downloadedTitles = mutableListOf<String>()
+
+        for (item in queueItems) {
+            val book = catalogById[item.bookId] ?: continue
+            if (repository.getLocalFile(book) != null) {
+                repository.ackQueueItem(item.id)
+                continue
+            }
+            if (_state.value.downloadProgress.containsKey(book.id)) continue
+
+            _state.update {
+                it.copy(
+                    downloadProgress = it.downloadProgress + (book.id to 0.01f),
+                    queueBanner = "Downloading queued book: ${book.title}..."
+                )
+            }
+
+            val dlResult = repository.downloadBook(book) { progress ->
+                _state.update {
+                    it.copy(downloadProgress = it.downloadProgress + (book.id to progress))
+                }
+            }
+
+            _state.update {
+                it.copy(
+                    downloadProgress = it.downloadProgress - book.id,
+                    downloadedIds = repository.getDownloadedBookIds()
+                )
+            }
+
+            dlResult.onSuccess {
+                repository.ackQueueItem(item.id)
+                downloadedTitles.add(book.title)
+            }
+        }
+
+        if (downloadedTitles.isNotEmpty()) {
+            val msg = if (downloadedTitles.size == 1) {
+                "Downloaded from queue: ${downloadedTitles.first()}"
+            } else {
+                "Downloaded ${downloadedTitles.size} books from queue"
+            }
+            _state.update { it.copy(queueBanner = msg) }
+        } else if (_state.value.queueBanner?.startsWith("Downloading queued book:") == true) {
+            _state.update { it.copy(queueBanner = null) }
         }
     }
 
@@ -254,7 +334,8 @@ class CloudModel @Inject constructor(
                 OpenBookTarget.Pdf(
                     filePath = file.absolutePath,
                     title = book.title,
-                    progressKey = book.id
+                    progressKey = book.id,
+                    author = book.authorLine
                 )
             )
         } else {

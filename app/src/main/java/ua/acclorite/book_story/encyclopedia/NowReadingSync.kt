@@ -2,24 +2,36 @@ package ua.acclorite.book_story.encyclopedia
 
 import android.content.Context
 import android.content.Intent
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.time.Instant
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface EncyclopediaEntryPoint {
+    fun cloudRepository(): CloudRepository
+}
 
 /**
  * Publishes lightweight "Now Reading" state locally (for the Olauncher home screen widget)
- * and syncs reading progress to Prime Radiant (/api/v1/reading/progress/:bookId) when online.
+ * and delegates reading progress/session/highlight sync to CloudRepository (with offline queueing).
  */
 object NowReadingSync {
     const val ACTION_NOW_READING = "io.github.arcanite24.encyclopedia.NOW_READING"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun publish(
+    fun repository(context: Context): CloudRepository =
+        EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            EncyclopediaEntryPoint::class.java
+        ).cloudRepository()
+
+    fun broadcast(
         context: Context,
         bookId: String,
         title: String,
@@ -31,8 +43,6 @@ object NowReadingSync {
     ) {
         val clamped = percent.coerceIn(0f, 1f)
         val appCtx = context.applicationContext
-
-        // 1. Broadcast locally for the Olauncher fork (works offline)
         val intent = Intent(ACTION_NOW_READING).apply {
             putExtra("bookId", bookId)
             putExtra("title", title)
@@ -44,42 +54,93 @@ object NowReadingSync {
             putExtra("updatedAt", System.currentTimeMillis())
         }
         runCatching { appCtx.sendBroadcast(intent) }
+    }
 
-        // 2. Sync to Prime Radiant in the background (best-effort, fails silently when offline)
-        scope.launch {
-            runCatching {
-                val prefs = appCtx.getSharedPreferences("encyclopedia_cloud", Context.MODE_PRIVATE)
-                val serverUrl = (prefs.getString("server_url", CloudCatalogState.DEFAULT_SERVER_URL)
-                    ?: CloudCatalogState.DEFAULT_SERVER_URL).trimEnd('/')
-                val token = prefs.getString("token", "")?.trim().orEmpty()
-                if (token.isEmpty() || bookId.isBlank()) return@runCatching
+    fun publish(
+        context: Context,
+        bookId: String,
+        title: String,
+        author: String,
+        format: String,
+        percent: Float,
+        location: String? = null,
+        page: Int = 0,
+        totalPages: Int = 0
+    ) {
+        val clamped = percent.coerceIn(0f, 1f)
+        broadcast(
+            context = context,
+            bookId = bookId,
+            title = title,
+            author = author,
+            format = format,
+            percent = clamped,
+            page = page,
+            totalPages = totalPages
+        )
 
-                val payload = JSONObject().apply {
-                    put("title", title)
-                    put("author", author)
-                    put("format", format)
-                    put("percent", clamped.toDouble())
-                    put("page", page)
-                    put("totalPages", totalPages)
-                    put("device", "bigme-b7-pro")
-                    put("updatedAt", Instant.now().toString())
-                }.toString()
+        if (bookId.isBlank()) return
+        val repo = runCatching { repository(context) }.getOrNull() ?: return
+        backgroundScope.launch {
+            repo.pushReadingProgress(
+                bookId = bookId,
+                title = title,
+                author = author,
+                format = format,
+                percent = clamped,
+                location = location,
+                page = page,
+                totalPages = totalPages
+            )
+        }
+    }
 
-                val conn = (URL("$serverUrl/api/v1/reading/progress/$bookId").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "PUT"
-                    connectTimeout = 5_000
-                    readTimeout = 8_000
-                    doOutput = true
-                    setRequestProperty("Authorization", "Bearer $token")
-                    setRequestProperty("Content-Type", "application/json")
-                }
-                try {
-                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                    conn.responseCode
-                } finally {
-                    conn.disconnect()
-                }
-            }
+    fun recordSession(
+        context: Context,
+        bookId: String,
+        startedAtMs: Long,
+        endedAtMs: Long,
+        pagesTurned: Int
+    ) {
+        if (bookId.isBlank()) return
+        val repo = runCatching { repository(context) }.getOrNull() ?: return
+        backgroundScope.launch {
+            repo.pushReadingSession(
+                bookId = bookId,
+                startedAtMs = startedAtMs,
+                endedAtMs = endedAtMs,
+                pagesTurned = pagesTurned
+            )
+        }
+    }
+
+    fun saveHighlight(
+        context: Context,
+        bookId: String,
+        text: String,
+        note: String? = null,
+        location: String? = null,
+        chapter: String? = null,
+        onComplete: ((Boolean) -> Unit)? = null
+    ) {
+        if (bookId.isBlank()) {
+            onComplete?.invoke(false)
+            return
+        }
+        val repo = runCatching { repository(context) }.getOrNull()
+        if (repo == null) {
+            onComplete?.invoke(false)
+            return
+        }
+        backgroundScope.launch {
+            val res = repo.pushHighlight(
+                bookId = bookId,
+                text = text,
+                note = note,
+                location = location,
+                chapter = chapter
+            )
+            onComplete?.invoke(res.isSuccess)
         }
     }
 }

@@ -69,12 +69,47 @@ data class CloudCatalogState(
     val serverUrl: String = DEFAULT_SERVER_URL,
     val hasToken: Boolean = false,
     val isRefreshing: Boolean = false,
+    val queueBanner: String? = null,
     val error: String? = null
 ) {
     companion object {
         const val DEFAULT_SERVER_URL = "https://multivac.club"
     }
 }
+
+@Immutable
+data class RemoteReadingProgress(
+    val bookId: String,
+    val title: String,
+    val author: String,
+    val format: String,
+    val percent: Float,
+    val location: String?,
+    val page: Int,
+    val totalPages: Int,
+    val device: String?,
+    val updatedAt: String
+)
+
+@Immutable
+data class QueuedBookItem(
+    val id: String,
+    val bookId: String,
+    val title: String,
+    val author: String,
+    val createdAt: String?
+)
+
+@Immutable
+data class ReadingHighlightItem(
+    val id: String,
+    val bookId: String,
+    val text: String,
+    val note: String?,
+    val location: String?,
+    val chapter: String?,
+    val createdAt: String?
+)
 
 @Immutable
 data class ExternalBookResult(

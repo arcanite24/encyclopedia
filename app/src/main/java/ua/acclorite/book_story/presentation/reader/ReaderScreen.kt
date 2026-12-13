@@ -9,7 +9,10 @@ package ua.acclorite.book_story.presentation.reader
 import android.content.pm.ActivityInfo
 import android.os.Parcelable
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
@@ -17,13 +20,26 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.ColorFilter
@@ -44,7 +60,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.parcelize.Parcelize
 import ua.acclorite.book_story.core.helpers.calculateProgress
 import ua.acclorite.book_story.domain.model.book.cleanTitle
@@ -106,17 +126,67 @@ data class ReaderScreen(val bookId: Int) : Screen, Parcelable {
             }
         }
 
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val sessionStartMs by remember(bookId) { mutableLongStateOf(System.currentTimeMillis()) }
+        var pagesTurned by remember(bookId) { mutableIntStateOf(0) }
+        var lastOffset by remember(bookId) { mutableIntStateOf(-1) }
+        var highlightDialogText by remember { mutableStateOf<String?>(null) }
+
+        val latestBook by rememberUpdatedState(state.value.book)
+        val latestPagesTurned by rememberUpdatedState(pagesTurned)
+
         LaunchedEffect(state.value.book.uuid, state.value.book.progress.currentOffset) {
             val b = state.value.book
             if (b.uuid.isNotBlank() && b.title.isNotBlank()) {
+                val offset = b.progress.currentOffset
+                if (lastOffset != -1 && lastOffset != offset) {
+                    pagesTurned += 1
+                }
+                lastOffset = offset
+                val pct = b.progress.getPercentage()
+                val loc = "node:${b.progress.currentNodeId.id}:${b.progress.currentNodeIntraOffset}:$offset"
+                ua.acclorite.book_story.encyclopedia.NowReadingSync.broadcast(
+                    context = activity,
+                    bookId = b.uuid,
+                    title = b.title,
+                    author = b.author.asString(activity),
+                    format = "epub",
+                    percent = pct
+                )
+                delay(2000L)
                 ua.acclorite.book_story.encyclopedia.NowReadingSync.publish(
                     context = activity,
                     bookId = b.uuid,
                     title = b.title,
                     author = b.author.asString(activity),
                     format = "epub",
-                    percent = b.progress.getPercentage()
+                    percent = pct,
+                    location = loc
                 )
+            }
+        }
+
+        DisposableEffect(lifecycleOwner, bookId) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_PAUSE) {
+                    val b = latestBook
+                    if (b.uuid.isNotBlank() && b.title.isNotBlank()) {
+                        val loc = "node:${b.progress.currentNodeId.id}:${b.progress.currentNodeIntraOffset}:${b.progress.currentOffset}"
+                        ua.acclorite.book_story.encyclopedia.NowReadingSync.publish(
+                            context = activity,
+                            bookId = b.uuid,
+                            title = b.title,
+                            author = b.author.asString(activity),
+                            format = "epub",
+                            percent = b.progress.getPercentage(),
+                            location = loc
+                        )
+                    }
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
             }
         }
 
@@ -471,6 +541,26 @@ data class ReaderScreen(val bookId: Int) : Screen, Parcelable {
 
         DisposableEffect(Unit) {
             onDispose {
+                val b = latestBook
+                if (b.uuid.isNotBlank() && b.title.isNotBlank()) {
+                    val loc = "node:${b.progress.currentNodeId.id}:${b.progress.currentNodeIntraOffset}:${b.progress.currentOffset}"
+                    ua.acclorite.book_story.encyclopedia.NowReadingSync.publish(
+                        context = activity,
+                        bookId = b.uuid,
+                        title = b.title,
+                        author = b.author.asString(activity),
+                        format = "epub",
+                        percent = b.progress.getPercentage(),
+                        location = loc
+                    )
+                    ua.acclorite.book_story.encyclopedia.NowReadingSync.recordSession(
+                        context = activity,
+                        bookId = b.uuid,
+                        startedAtMs = sessionStartMs,
+                        endedAtMs = System.currentTimeMillis(),
+                        pagesTurned = latestPagesTurned
+                    )
+                }
                 screenModel.clearAsync()
                 WindowCompat.getInsetsController(
                     activity.window,
@@ -567,7 +657,70 @@ data class ReaderScreen(val bookId: Int) : Screen, Parcelable {
             scrollConsumed = screenModel::onEvent,
             navigateBack = screenModel::onEvent,
             navigateToBookInfo = screenModel::onEvent,
-            loadNodesBefore = screenModel::loadNodesBefore
+            loadNodesBefore = screenModel::loadNodesBefore,
+            onSaveHighlight = { selected -> highlightDialogText = selected },
+            onAddNote = { highlightDialogText = "" }
         )
+
+        highlightDialogText?.let { initialText ->
+            var quoteInput by remember(initialText) { mutableStateOf(initialText) }
+            var noteInput by remember(initialText) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { highlightDialogText = null },
+                title = {
+                    Text(
+                        text = if (initialText.isNotBlank()) "Save Highlight" else "Add Note"
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = quoteInput,
+                            onValueChange = { quoteInput = it },
+                            label = { Text("Highlight text") },
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = noteInput,
+                            onValueChange = { noteInput = it },
+                            label = { Text("Note (optional)") },
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val b = state.value.book
+                            val textVal = quoteInput.trim().ifEmpty { noteInput.trim() }
+                            val noteVal = if (quoteInput.isNotBlank()) noteInput.trim().takeIf { it.isNotEmpty() } else null
+                            if (b.uuid.isNotBlank() && textVal.isNotEmpty()) {
+                                val loc = "node:${b.progress.currentNodeId.id}:${b.progress.currentNodeIntraOffset}:${b.progress.currentOffset}"
+                                ua.acclorite.book_story.encyclopedia.NowReadingSync.saveHighlight(
+                                    context = activity,
+                                    bookId = b.uuid,
+                                    text = textVal,
+                                    note = noteVal,
+                                    location = loc,
+                                    chapter = currentChapterString
+                                )
+                                Toast.makeText(activity, "Highlight saved", Toast.LENGTH_SHORT).show()
+                            }
+                            highlightDialogText = null
+                        },
+                        enabled = quoteInput.isNotBlank() || noteInput.isNotBlank()
+                    ) {
+                        Text("Save")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { highlightDialogText = null }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
     }
 }
